@@ -26,6 +26,14 @@
  * fresh pooled backend DOES inherit it — measured 2026-09-06, 15 of 15
  * independent connections saw `extensions`.
  *
+ * The default connection is SESSION mode (pooler port 5432): a client owns its
+ * backend until it disconnects. Supavisor's DEFAULT `server_reset_query` is
+ * `DISCARD ALL`, run before a backend is handed on
+ * (https://github.com/supabase/supavisor/blob/main/docs/configuration/tenants.md),
+ * which would stop the leakage below, if the hosted deployment keeps that
+ * default (not verified). Session mode does forward this `options` pin, so the
+ * pin stays: it is right in both modes.
+ *
  * The hazard is not inheritance, it is LEAKAGE. Supavisor transaction mode does
  * not reset session state between clients, so a single `SET search_path` run by
  * ANY client sticks on that backend and every later client that lands on it

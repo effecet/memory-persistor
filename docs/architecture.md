@@ -56,7 +56,7 @@ flowchart TD
     monitor[events_canary.py] -. polls for write-pipeline silence .-> PG
 
     subgraph conn["Connection (src/db.ts)"]
-        POOL[["pg Pool<br/>options: -c search_path=public,extensions<br/>src/search-path.ts"]]
+        POOL[["pg Pool max 3<br/>options: -c search_path=public,extensions<br/>src/search-path.ts, src/pool-options.ts"]]
     end
     POOL --> PG
     SCORE -.->|trigram + pgvector need this pin| POOL

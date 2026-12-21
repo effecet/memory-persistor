@@ -17,6 +17,8 @@ import {
 import { CENTRALITY_DENOM_EXPR } from './retrieve.js';
 import { detectCommunities } from './graph.js';
 import { resolveCutoffs } from './thermal-cutoffs.js';
+import { allBounded } from './bounded.js';
+import { POOL_MAX } from './pool-options.js';
 
 /** How many hubs `health` names. Bounded on purpose — see GraphShape. */
 
@@ -427,6 +429,12 @@ export function buildGraphShape(
   };
 }
 
+/**
+ * System health metrics: orphans, stale, dedup candidates, contradictions.
+ * Independent queries run concurrently, at most POOL_MAX at a time (allBounded):
+ * the pool holds POOL_MAX connections and times a queued caller out after
+ * POOL_CONNECTION_TIMEOUT_MS (src/pool-options.ts).
+ */
 export async function getHealth(): Promise<HealthResult> {
   const [
     orphans,
@@ -439,14 +447,14 @@ export async function getHealth(): Promise<HealthResult> {
     hubsResult,
     communities,
     cutoffsResult,
-  ] = await Promise.all([
+  ] = await allBounded(POOL_MAX, [
       // Orphan memories (0 edges) — capped at HEALTH_ORPHAN_LIMIT.
       //
       // COUNT(*) OVER() is load-bearing, not decoration: orphanCount used to be
       // `orphans.rows.length`, so adding this LIMIT without it would silently
       // turn the exact total into the capped number — a capped list that reads
       // as a healthy one, which is the defect the health-cap change is about, one level down.
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT e.id, e.name, (COUNT(*) OVER())::int AS "totalCount"
         FROM public.entities e
         WHERE NOT EXISTS (
@@ -457,7 +465,7 @@ export async function getHealth(): Promise<HealthResult> {
         LIMIT ${HEALTH_ORPHAN_LIMIT}
       `),
       // Stale count
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT COUNT(*)::int AS count FROM public.entities WHERE stale = true
       `),
       // Dedup candidate pairs (cosine near-dupes) — capped at HEALTH_DEDUP_LIMIT.
@@ -474,7 +482,7 @@ export async function getHealth(): Promise<HealthResult> {
       // COUNT(*) OVER() gives the pre-LIMIT total in one pass.
       // Still O(n²) on the self-join; at n≳2000 add an HNSW index + a per-row
       // `embedding <=> embedding` lateral top-k instead of the full scan.
-      db.execute(sql`
+      () => db.execute(sql`
         WITH pair_scores AS (
           SELECT
             a.id         AS "aId",
@@ -514,20 +522,20 @@ export async function getHealth(): Promise<HealthResult> {
         LIMIT ${HEALTH_DEDUP_LIMIT}
       `),
       // Contradiction count
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT COUNT(*)::int AS count
         FROM public.memory_relations
         WHERE relation_type = 'contradicts'
       `),
       // Type coverage
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT type, COUNT(*)::int AS count
         FROM public.entities
         GROUP BY type
         ORDER BY count DESC
       `),
       // Totals
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT
           (SELECT COUNT(*)::int FROM public.entities) AS total_memories,
           r.total_edges,
@@ -552,7 +560,7 @@ export async function getHealth(): Promise<HealthResult> {
       // The denominator comes from CENTRALITY_DENOM_EXPR, the same expression
       // recall divides by. See GraphShape.centralityDenominator for why this
       // must never be re-derived here.
-      db.execute(sql`
+      () => db.execute(sql`
         WITH degrees AS (
           SELECT e.id, (
             SELECT COUNT(*)::int FROM public.memory_relations r
@@ -570,7 +578,7 @@ export async function getHealth(): Promise<HealthResult> {
         FROM degrees
       `),
       // Top-N hubs. LIMIT keeps this bounded as the corpus grows.
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT e.id::text AS id, e.name AS name, (
           SELECT COUNT(*)::int FROM public.memory_relations r
           WHERE r.from_id = e.id OR r.to_id = e.id
@@ -582,9 +590,9 @@ export async function getHealth(): Promise<HealthResult> {
       // Connected components, via the union-find already in graph.ts. Reused
       // rather than re-implemented in SQL, so health reports what the graph
       // code actually sees (the graph-shape work explicitly declines a Leiden swap here).
-      detectCommunities(),
+      () => detectCommunities(),
       // Thermal cutoffs (single row, or none before 0012 is applied).
-      db.execute(sql`
+      () => db.execute(sql`
         SELECT hot_cutoff, warm_cutoff, corpus_size, computed_at
         FROM public.thermal_cutoffs WHERE id = 1
       `),
@@ -688,15 +696,16 @@ export interface StatusResult {
  */
 export async function getStatus(): Promise<StatusResult> {
   const thermalColumns = { id: entities.id, name: entities.name, temperature: entities.temperature, tier: entities.tier };
-  // Independent reads, so they run concurrently rather than one round trip each.
-  const [[{ value: total }], tierCounts, typeCounts, hottest, coldest, [{ value: staleCount }]] = await Promise.all([
-    db.select({ value: count() }).from(entities),
-    db.select({ tier: entities.tier, count: count() }).from(entities).groupBy(entities.tier),
-    db.select({ type: entities.type, count: count() }).from(entities).groupBy(entities.type),
-    db.select(thermalColumns).from(entities).orderBy(desc(entities.temperature)).limit(STATUS_TOP_N),
-    db.select(thermalColumns).from(entities).orderBy(asc(entities.temperature)).limit(STATUS_TOP_N),
+  // Independent reads, so they run concurrently rather than one round trip
+  // each, at most POOL_MAX at a time (the pool's size; see allBounded).
+  const [[{ value: total }], tierCounts, typeCounts, hottest, coldest, [{ value: staleCount }]] = await allBounded(POOL_MAX, [
+    () => db.select({ value: count() }).from(entities),
+    () => db.select({ tier: entities.tier, count: count() }).from(entities).groupBy(entities.tier),
+    () => db.select({ type: entities.type, count: count() }).from(entities).groupBy(entities.type),
+    () => db.select(thermalColumns).from(entities).orderBy(desc(entities.temperature)).limit(STATUS_TOP_N),
+    () => db.select(thermalColumns).from(entities).orderBy(asc(entities.temperature)).limit(STATUS_TOP_N),
     // Stale count (COLD for 30+ days)
-    db.select({ value: count() }).from(entities).where(eq(entities.stale, true)),
+    () => db.select({ value: count() }).from(entities).where(eq(entities.stale, true)),
   ]);
 
   const byTier: Record<string, number> = {};
