@@ -4,7 +4,8 @@
  * The pg Pool holds at most POOL_MAX connections and times a queued caller
  * out after POOL_CONNECTION_TIMEOUT_MS (src/pool-options.ts). A fan-out wider
  * than the pool would make its last queries wait on the first ones under that
- * clock, so wide fan-outs (getHealth, getStatus) go through here instead.
+ * clock, so wide fan-outs (getHealth, getStatus) go through here instead, at
+ * FANOUT_MAX (one below POOL_MAX) so a connection stays free for other calls.
  *
  * Same contract as Promise.all: results in input order, and the first
  * rejection rejects the whole call. Unlike Promise.all, no thunk that has not

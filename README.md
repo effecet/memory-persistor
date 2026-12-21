@@ -522,8 +522,8 @@ connection free for other tool calls. A refusal at the cap
 (`(EMAXCONNSESSION) max clients reached…`) comes back as a transient error.
 
 These pool limits are constants in code, not env vars, and they apply in **every** mode,
-including transaction mode and local Docker: a connection that takes longer than 5 s to open
-now fails with a transient error instead of waiting.
+including transaction mode and local Docker: a connection that takes longer than 5 s to open,
+or to obtain from a busy pool, now fails with a transient error instead of waiting.
 
 **Upgrading from a 6543 DSN:** an existing `.env.supabase` keeps working unchanged. Switch to
 `:5432/` when your network blocks 6543, and size the budget first: every running server holds

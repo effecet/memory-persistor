@@ -44,8 +44,9 @@ export const POOL_CONNECTION_TIMEOUT_MS = 5000;
 /**
  * Widest fan-out one call may run through allBounded (getHealth, getStatus).
  * One below POOL_MAX so a slow fan-out (health's dedup self-join is O(n²))
- * always leaves a connection for a concurrent tool call, which would otherwise
- * queue behind it and time out after POOL_CONNECTION_TIMEOUT_MS.
+ * leaves a connection free for a concurrent tool call while it is the only
+ * fan-out running; otherwise that call would queue behind it and time out after
+ * POOL_CONNECTION_TIMEOUT_MS. Two concurrent fan-outs can still fill the pool.
  */
 export const FANOUT_MAX = POOL_MAX - 1;
 
