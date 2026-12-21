@@ -40,6 +40,8 @@ import * as schema from './schema.js';
 // scope, and ESM evaluates this import BEFORE the dotenv.config() above, which
 // silently flips EMBED_ON_WRITE_ENABLED to false. See src/search-path.ts.
 import { SEARCH_PATH_OPTIONS } from './search-path.js';
+// Also a leaf, for the same reason.
+import { POOL_OPTIONS } from './pool-options.js';
 
 const { Pool } = pg;
 
@@ -85,6 +87,17 @@ if (/[?&]options=/.test(process.env.DATABASE_URL ?? '')) {
 const pool = new Pool({
   connectionString: buildConnectionString(),
   options: SEARCH_PATH_OPTIONS,
+  // Session-mode budget (max 3, idle 2 s, connect 5 s); see src/pool-options.ts.
+  ...POOL_OPTIONS,
+});
+
+// pg-pool emits 'error' when an IDLE client dies (pooler restart, 57P01). With
+// no listener Node throws it and the MCP server exits; the next query just opens
+// a new connection, so report it and carry on. stderr only: stdout is the
+// MCP's JSON-RPC transport. pg error messages carry no passwords or
+// connection strings (a role or host name can appear, which is fine on stderr).
+pool.on('error', (err: Error) => {
+  console.error(`[db] idle pool client error (pool keeps running): ${err.message}`);
 });
 
 export const db = drizzle(pool, { schema });

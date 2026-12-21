@@ -42,6 +42,10 @@ vi.mock('pg', () => {
     constructor(opts: Record<string, unknown>) {
       poolArgs.push(opts);
     }
+    // src/db.ts registers an idle-client 'error' listener at import time.
+    on() {
+      return this;
+    }
     // Touched only if a module queries at import time; none do.
     query() {
       return Promise.resolve({ rows: [] });

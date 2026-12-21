@@ -69,6 +69,27 @@ describe('classifyError', () => {
     expect(classifyError(new Error(message)).category).toBe('transient');
   });
 
+  // Supavisor refuses a client over its cap with FATAL XX000 (generic
+  // internal_error) and a "(CODE) text" message. Wire text built by
+  // Supavisor.Errors.MaxConnectionsError + the `use Supavisor.Error` macro:
+  // https://github.com/supabase/supavisor/blob/main/lib/supavisor/errors/max_connections_error.ex
+  it.each([
+    '(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15',
+    '(EMAXCONN) max client connections reached, limit: 200',
+  ])('Supavisor max-clients refusal %j (XX000) → transient', (message) => {
+    expect(classifyError(pgError('XX000', message)).category).toBe('transient');
+    expect(classifyError(drizzleWrapped(pgError('XX000', message))).category).toBe('transient');
+  });
+
+  it.each([
+    ['any other XX000', 'cache lookup failed for relation 123'],
+    ['another Supavisor code', '(ETENANTNOTFOUND) tenant not found'],
+    ['a near-miss on the EMAXCONN prefix', '(EMAXCONN) something else'],
+    ['the prefix mid-message', 'wrapped: (EMAXCONNSESSION) max clients reached in session mode'],
+  ])('%s stays internal', (_label, message) => {
+    expect(classifyError(pgError('XX000', message)).category).toBe('internal');
+  });
+
   it('matches a driver message on an OUTER error whose cause says something else', () => {
     // pg-pool wraps its connection-timeout error around the socket cause
     // (pg-pool/index.js:276), so the innermost message is not the one to match.
