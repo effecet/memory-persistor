@@ -142,7 +142,7 @@ erDiagram
         uuid to_id FK
         text relation_type "related_to|supersedes|contradicts|elaborates|depends_on"
         real weight
-        text provenance "asserted|inferred"
+        text provenance "asserted|linked|inferred"
         timestamptz created_at
     }
 
@@ -153,6 +153,7 @@ erDiagram
         text observations
         text_array tags
         real importance
+        uuid merged_from "nullable, no FK"
         timestamptz changed_at
     }
 
@@ -198,11 +199,14 @@ lives in the same database purely so a session-start hook needs one connection
   (no ANN index — exact brute-force cosine `<=>` is sub-millisecond at this corpus size).
 - **memory_relations** — typed graph edges; both `from_id` and `to_id` cascade-delete
   with the entity, so removing a memory tears down its edges. `provenance` records
-  whether someone asserted the edge (`relate`) or it was inferred by similarity
-  (`remember`'s auto-relate); graph centrality pays an inferred edge half. One row per
+  whether someone asserted the edge (`relate`), a body's `[[wikilink]]` owns it
+  (`linked`, synced by `remember` / `update` / `merge`), or it was inferred by
+  similarity (`remember`'s auto-relate); graph centrality pays a non-asserted edge half. One row per
   `(from_id, to_id, relation_type)`, enforced by a unique index.
 - **memory_versions** — a snapshot of `name` / `observations` / `tags` / `importance`
-  taken before each `update`; cascade-deletes with the entity.
+  taken before each `update`; cascade-deletes with the entity. `merge` also writes
+  rows with `merged_from` set that record the absorbed memory's name, so links to
+  that name keep resolving: those are not past states of the target.
 - **events** — every mutating tool call logs here (fire-and-forget, non-blocking).
   `memory_id` is a **nullable soft reference** with no FK constraint, so event logging
   never blocks on or is torn down by entity lifecycle.

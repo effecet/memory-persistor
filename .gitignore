@@ -3,7 +3,8 @@
 ci*.env
 !.env.example
 !.env.supabase.example
-node_modules/
+# No trailing slash: a node_modules symlink must be ignored too.
+node_modules
 dist/
 *.log
 backups/

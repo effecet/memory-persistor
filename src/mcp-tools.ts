@@ -30,6 +30,7 @@ import {
   parseToolsets,
 } from './config.js';
 import { addPending, listPending, resolvePending, updatePending } from './pending.js';
+import { syncLinkEdges, type ToolFlag } from './wikilinks.js';
 import { embedForWrite, resolveEmbeddingForTextChange, resolveUpdateEmbeddingText } from './embed.js';
 import { traverse, detectRelationType, isValidRelationType, RELATION_TYPES, renderGraphMermaid } from './graph.js';
 import {
@@ -85,7 +86,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
     'remember',
     {
       description:
-        'Store a new memory with tags, type, and importance. Use this to persist knowledge, decisions, user preferences, or patterns. Record conclusions, not logs: a body that reads as a conversation transcript (4+ "User:"/"Assistant:"/"Human:" lines outside code blocks) is rejected. A body stating a volatile figure (size, percentage, duration, count) with no date is still stored, but tagged "volatile" and reported in a `flags` field — add the date it was true to clear it.',
+        'Store a new memory with tags, type, and importance. Use this to persist knowledge, decisions, user preferences, or patterns. Record conclusions, not logs: a body that reads as a conversation transcript (4+ "User:"/"Assistant:"/"Human:" lines outside code blocks) is rejected. A body stating a volatile figure (size, percentage, duration, count) with no date is still stored, but tagged "volatile" and reported in a `flags` field — add the date it was true to clear it. `[[Name]]` links in the body are kept as related_to edges with provenance "linked" (a removed link removes its edge); a link that matches no memory, or more than one, is reported in `flags`.',
       inputSchema: {
         name: z.string().trim().min(1).describe('Human-readable title, e.g. "API merge 405 means merged". NOT a filename stem — a name like "feedback_foo_bar" is rejected.'),
         type: z.enum(MEMORY_TYPES).describe('Memory category'),
@@ -169,6 +170,11 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
           }).onConflictDoNothing(), warnings);
       }
 
+      // ── Wikilinks: every [[Name]] in the body is a 'linked' edge ─────────
+      // Before auto-relate, so a guess never spends one of its top-3 slots on
+      // a memory the author already linked.
+      const linkSync = await runNonFatal('link_sync', () => syncLinkEdges(entity.id), warnings);
+
       // ── Auto-relate: find existing memories similar to the new one ──────
       await runNonFatal('auto_relate', async () => {
         // Full mode (not summary) here: detectRelationType below needs the match's
@@ -186,10 +192,18 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
           skipSemantic: true,
         });
         const autoRelated = autoRelatedRes.results;
+        // Never spend a top-3 slot on a memory this one already has an edge to,
+        // whoever made it (relatedTo, a [[link]], ...). Read from the table
+        // rather than from each step's result, so it holds when a step failed.
+        const existing = await db
+          .select({ toId: memoryRelations.toId })
+          .from(memoryRelations)
+          .where(eq(memoryRelations.fromId, entity.id));
+        const alreadyLinked = new Set(existing.map((e) => e.toId));
 
         for (const match of autoRelated) {
           if (match.id === entity.id) continue;
-          if (relatedTo && match.id === relatedTo) continue;
+          if (alreadyLinked.has(match.id)) continue;
           if (!shouldAutoRelate(match)) continue;
 
           // Auto-detect relation type using trigram similarity on name/observations
@@ -217,7 +231,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
         tier: 'HOT',
         origin_host: hostname(),
       };
-      const flags = claimFlags(claims.volatile);
+      const flags: ToolFlag[] = [...claimFlags(claims.volatile), ...(linkSync?.flags ?? [])];
       if (flags.length > 0) result.flags = flags;
       if (dedup_candidates.length > 0) {
         result.dedup_candidates = dedup_candidates;
@@ -368,7 +382,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
     'update',
     {
       description:
-        'Modify an existing memory. Partial update — only provided fields are changed. `append_observations` adds text to the end of the stored body (server-side, after a blank line) instead of replacing it; it cannot be combined with `observations`. An append is neither atomic nor idempotent: concurrent appends are last-writer-wins, and a retry after a transient error can append twice — check the body before retrying. A new body (an append is judged as the whole body it produces) is re-checked like `remember`: a transcript is rejected, an undated volatile figure is tagged "volatile" and reported in `flags`, and adding a date clears the tag. A tags-only update re-derives "volatile" from the stored body and can also return `flags`.',
+        'Modify an existing memory. Partial update — only provided fields are changed. `append_observations` adds text to the end of the stored body (server-side, after a blank line) instead of replacing it; it cannot be combined with `observations`. An append is neither atomic nor idempotent: concurrent appends are last-writer-wins, and a retry after a transient error can append twice — check the body before retrying. A new body (an append is judged as the whole body it produces) is re-checked like `remember`: a transcript is rejected, an undated volatile figure is tagged "volatile" and reported in `flags`, and adding a date clears the tag. A tags-only update re-derives "volatile" from the stored body and can also return `flags`. `[[Name]]` links in the body are kept as related_to edges with provenance "linked" (a removed link removes its edge); a link that matches no memory, or more than one, is reported in `flags`.',
       inputSchema: {
         id: z.string().uuid().describe('Entity ID to update'),
         name: z.string().trim().min(1).optional().describe('New human-readable title. NOT a filename stem — a name like "feedback_foo_bar" is rejected.'),
@@ -506,6 +520,12 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
       // Bump temperature on update
       await runNonFatal('bump', () => bump(id), warnings);
 
+      // Only a new body resyncs its links: a rename, tags or importance change
+      // leaves the body's edges exactly as they were.
+      const linkSync = body !== undefined
+        ? await runNonFatal('link_sync', () => syncLinkEdges(id), warnings)
+        : undefined;
+
       // Re-read the post-bump state and sync it to markdown.
       await runNonFatal('file_sync', async () => {
         const [current] = await db
@@ -544,7 +564,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
       }
       // Reported whenever this call re-derived the flag, so a caller who sees
       // 'tags' in updated_fields also sees why.
-      const flags = claimFlags(volatile);
+      const flags: ToolFlag[] = [...claimFlags(volatile), ...(linkSync?.flags ?? [])];
       if (flags.length > 0) payload.flags = flags;
       if (warnings.length > 0) {
         payload.warnings = warnings;
@@ -715,7 +735,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
     'history',
     {
       description:
-        'View the version history of a memory. Shows previous states before each update.',
+        'View the version history of a memory. Shows previous states before each update. A row with `mergedFrom` set is not a past state: `merge` wrote it to record a memory that was merged in (its name, so [[links]] to it keep resolving, and its body).',
       inputSchema: {
         id: z.string().uuid().describe('Memory ID to get history for'),
       },
@@ -742,7 +762,7 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
     'merge',
     {
       description:
-        'Merge two memories: appends observations, unions tags, keeps higher importance, transfers edges, deletes source.',
+        'Merge two memories: appends observations, unions tags, keeps higher importance, transfers edges (a stronger claim never gives way to a weaker one: asserted > linked > inferred), deletes source. The source\'s names keep resolving as [[links]] to the target, and the merged body\'s links are re-synced; problems with them are reported in `flags`.',
       inputSchema: {
         sourceId: z.string().uuid().describe('Memory to merge FROM (will be deleted)'),
         targetId: z.string().uuid().describe('Memory to merge INTO (will be kept)'),
@@ -765,13 +785,15 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
       // reconciliation) is a warning on failure, never a failed call — a retry
       // would only report "Memory not found" for a merge that succeeded.
       const warnings: NonFatalWarning[] = [];
+
+      // The merged body carries both memories' links: sync them from the target.
+      const linkSync = await runNonFatal('link_sync', () => syncLinkEdges(targetId), warnings);
       await runNonFatal('file_sync', async () => {
         const [current] = await db
           .select(SYNC_COLUMNS)
           .from(entities)
           .where(eq(entities.id, targetId))
           .limit(1);
-
         // mergeMemories throws "Memory not found" if either row was missing, so a
         // gap here means a concurrent delete — reported, never skipped silently.
         if (!src || !current) {
@@ -803,11 +825,16 @@ export function registerTools(server: McpServer): Map<string, RegisteredTool> {
       }, warnings);
       logWarnings('merge', targetId, warnings);
 
+      const payload: Record<string, unknown> = { ...result };
+      const flags: ToolFlag[] = linkSync?.flags ?? [];
+      if (flags.length > 0) payload.flags = flags;
+      if (warnings.length > 0) payload.warnings = warnings;
+
       return {
         content: [
           {
             type: 'text' as const,
-            text: JSON.stringify(warnings.length > 0 ? { ...result, warnings } : result, null, 2),
+            text: JSON.stringify(payload, null, 2),
           },
         ],
       };

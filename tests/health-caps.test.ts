@@ -70,7 +70,7 @@ function health(over: Partial<HealthResult> = {}): HealthResult {
     typeCoverageTruncated: false,
     totalMemories: 955,
     totalEdges: 1888,
-    edgeProvenance: { asserted: 334, inferred: 1554 },
+    edgeProvenance: { asserted: 334, linked: 0, inferred: 1554 },
     graph: {
       degree: { min: 0, median: 2, p95: 8, max: 291, zeroCount: 22 },
       hubs: [{ id: UUID, name: 'API token scopes per account', degree: 291 }],

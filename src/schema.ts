@@ -82,6 +82,9 @@ export const memoryVersions = pgTable('memory_versions', {
   observations: text('observations').default(''),
   tags: text('tags').array().default([]),
   importance: real('importance').default(0.5),
+  // Set when `merge` wrote this row for the memory it absorbed (0018); no FK,
+  // because that memory is deleted in the same transaction.
+  mergedFrom: uuid('merged_from'),
   changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow(),
 }, (table) => [
   index('idx_versions_memory_id').on(table.memoryId),
@@ -96,7 +99,7 @@ export const memoryRelations = pgTable('memory_relations', {
   toId: uuid('to_id').references(() => entities.id, { onDelete: 'cascade' }).notNull(),
   relationType: text('relation_type').notNull(),
   weight: real('weight').default(1.0),
-  // Who made the claim: 'asserted' or 'inferred'. See EdgeProvenance.
+  // Who made the claim: 'asserted', 'linked' or 'inferred'. See EdgeProvenance.
   //
   // NO `.default()` here, although the database column has DEFAULT 'inferred'.
   // Deliberate divergence: without it Drizzle's insert type makes provenance
@@ -112,9 +115,8 @@ export const memoryRelations = pgTable('memory_relations', {
   index('idx_relations_to').on(table.toId),
   // Mirrors drizzle/0017_relation_edge_unique.sql: one row per edge.
   uniqueIndex('memory_relations_edge_unique').on(table.fromId, table.toId, table.relationType),
-  // Mirrors drizzle/0016_relation_provenance.sql, for the same reason as the
-  // pending CHECKs below.
-  check('memory_relations_provenance_check', sql`${table.provenance} IN ('asserted', 'inferred')`),
+  // Mirrors drizzle/0016 + 0018, for the same reason as the pending CHECKs below.
+  check('memory_relations_provenance_check', sql`${table.provenance} IN ('asserted', 'linked', 'inferred')`),
 ]);
 
 // ── Events (observability) ─────────────────────────────────────────────────

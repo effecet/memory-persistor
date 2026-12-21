@@ -55,20 +55,20 @@ The server exposes 18 tools, 6 resources and 1 prompt via the Model Context Prot
 
 | Tool | Purpose |
 |------|---------|
-| `remember` | Store a memory with tags, type, importance — auto-relates to top-3 FTS matches, dedup-checks. Rejects a conversation transcript; tags an undated volatile figure `volatile` and reports it in `flags` (claim contract) |
+| `remember` | Store a memory with tags, type, importance — auto-relates to top-3 FTS matches, dedup-checks. Rejects a conversation transcript; tags an undated volatile figure `volatile` and reports it in `flags` (claim contract). `[[Name]]` links in the body become `related_to` edges with provenance `linked`; link problems are reported in `flags` (`unresolved-wikilink`, `ambiguous-wikilink`, `renamed-wikilink`, `too-many-wikilinks`) |
 | `recall` | Hybrid search scored as `relevance × (1 + α·prior)` — relevance (FTS + trigram + **semantic cosine** + tag) modulated by a query-independent prior (temperature + importance + graph centrality + recency + access frequency). `output_mode: full\|summary` with a 30 KB response cap — summary rows drop the observations body and keep at most 5 `related` edges, adding `related_total` when truncated. A memory with an incoming asserted `supersedes` edge always ranks below every live match and carries `superseded_by: [{id, name}]` |
 | `recall_by_ids` | Fetch full bodies for specific ids (no search) — drill-down after a summary-mode recall |
 | `forget` | Delete a memory, cascade its relations, remove the synced markdown file |
-| `update` | Partial update with automatic version snapshot before changes; a new body is re-checked against the claim contract. `append_observations` adds text to the end of the stored body instead of replacing it (not atomic, not idempotent) |
-| `relate` | Create typed edges: `related_to`, `supersedes`, `contradicts`, `elaborates`, `depends_on`. Stored with provenance `asserted`; `remember`'s auto-relate edges are `inferred`, and graph centrality pays an inferred edge half. A self-link is rejected; repeating an existing edge returns it (`existing: true`) instead of writing a duplicate |
+| `update` | Partial update with automatic version snapshot before changes; a new body is re-checked against the claim contract. `append_observations` adds text to the end of the stored body instead of replacing it (not atomic, not idempotent). A new body re-syncs its `[[links]]`: a removed link removes its `linked` edge (never an `asserted` or `inferred` one); a rename, tags or importance change does not resync |
+| `relate` | Create typed edges: `related_to`, `supersedes`, `contradicts`, `elaborates`, `depends_on`. Stored with provenance `asserted`; `remember`'s auto-relate edges are `inferred`, a body's `[[wikilinks]]` are `linked`, and graph centrality pays a non-asserted edge half. Relating over a `linked` edge asserts it, so removing the link no longer removes it. A self-link is rejected; repeating an existing edge returns it (`existing: true`) instead of writing a duplicate |
 | `status` | Dashboard — tier/type breakdown, hottest/coldest memories, stale count |
 | `graph` | Mermaid flowchart of the memory network |
 | `traverse` | Multi-hop BFS graph traversal (depth 1–5, filterable by relation type) |
 | `history` | Version chain for a memory (snapshots before each update) |
-| `merge` | Combine duplicates — append observations, union tags (the `volatile` tag is recomputed over the merged body), transfer edges |
+| `merge` | Combine duplicates — append observations, union tags (the `volatile` tag is recomputed over the merged body), transfer edges. Provenance only moves up (asserted > linked > inferred); the source's name becomes a former name of the target, so `[[links]]` to it keep resolving. The merged body's links are re-synced and any link problems come back in `flags` |
 | `conflicts` | List all `contradicts` edge pairs |
 | `analytics` | Recall hit rate, top accessed, temperature distribution, events/day, graph density |
-| `health` | Orphan count, stale count, **cosine near-duplicate pairs** (similarity scores + proposed canonical), contradictions, type coverage, asserted/inferred edge split. Lists are row-capped and the response is byte-capped in the units the server emits |
+| `health` | Orphan count, stale count, **cosine near-duplicate pairs** (similarity scores + proposed canonical), contradictions, type coverage, asserted/linked/inferred edge split. Lists are row-capped and the response is byte-capped in the units the server emits |
 | `pending_add` | Add an item to the pending work queue (title, category, priority, body, `appliesTo` host scope — empty = fleet-wide) |
 | `pending_list` | List queue items, priority-ordered, **scoped to this host** by default; `status` / `category` / `limit` / `titlesOnly` / `allHosts` filters. `total` counts in-scope items only; `hiddenByHost` counts those scoped elsewhere |
 | `pending_resolve` | Close an item as `done` or `archived`, with an optional resolution note |
@@ -181,7 +181,7 @@ Nine signals in two groups, each **normalized to sum to 1.0** and each evaluatin
 | | Semantic similarity | 0.267 | `pgvector` cosine on `embedding vector(384)` |
 | | Tag match | 0.222 | Array overlap (distinct) |
 | prior (query-independent) | Temperature | 0.273 | Thermal model |
-| | Graph centrality | 0.273 | Normalized node degree, weighted by edge provenance (inferred = 0.5 of asserted) |
+| | Graph centrality | 0.273 | Normalized node degree, weighted by edge provenance (inferred and linked = 0.5 of asserted) |
 | | Importance | 0.182 | Auto-drifting (0.1–0.9) |
 | | Recency boost | 0.182 | Time since last access |
 | | Access frequency | 0.091 | Cumulative access count |
@@ -415,6 +415,8 @@ src/
   thermal.ts          # Cascade bumps, pattern-aware decay, importance drift
   thermal-cutoffs.ts  # Percentile tier cutoffs, with seed fallback
   graph.ts            # BFS traversal, community detection, auto-relate
+  wikilinks.ts        # [[wikilink]] extraction, name resolution, 'linked' edge sync
+  provenance.ts       # Edge provenance ranking (asserted > linked > inferred)
   intelligence.ts     # Dedup detection, confidence scoring, merge, versioning
   observability.ts    # Analytics, capped health metrics, cosine dedup pairs
   events.ts           # Fire-and-forget event logging
@@ -441,6 +443,8 @@ scripts/
   snapshot-golden-corpus.ts  # Snapshot your corpus into a fixture
   backfill-edges.ts          # One-time auto-relate backfill
   backfill-embeddings.ts     # One-time embedding backfill for NULL rows
+  backfill-wikilink-edges.ts # Sync 'linked' edges for every body (dry-run + delete guard)
+  is-main.ts                 # Shared "run as a script" check for scripts/*.ts
   decay-remote.ts            # Manual decay pass (SQL half + the markdown half)
   precache-embed-model.ts    # CI helper: warm the bge-small model cache
   spike/                     # Cross-machine embedding parity check
@@ -465,7 +469,7 @@ LICENSE               # MIT
 migrations by hand, in order, before starting the new server:
 
 ```bash
-for f in drizzle/001[1-7]_*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
+for f in drizzle/001[1-8]_*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done
 ```
 
 The new code needs those columns (`pending.applies_to`, `memory_relations.provenance`,
@@ -478,6 +482,15 @@ where most edges came from auto-relate. `0017` keeps one row per edge (preferrin
 asserted, then the heavier, then the oldest) before adding its unique index; an older server that repeats a `relate`
 afterwards gets a unique-violation error instead of a second row.
 
+`0018` adds a third provenance, `linked` (an edge owned by a `[[wikilink]]` in a body), and
+`memory_versions.merged_from`. Apply it **before** any server runs the new code: a server
+without it reports a `link_sync` warning on every link and fails `history` and `merge`.
+Older servers keep running against it, but upgrade every server together: an old server's
+`merge` does not rank `linked` and writes no former names, and its `health` leaves `linked`
+out of the edge split. Then fill the edges for memories written earlier:
+`make backfill-wikilinks ARGS=--dry-run`, then without `--dry-run` (`-remote` for a managed
+instance). The real pass refuses to delete edges unless given `--allow-delete`.
+
 Behaviour a client may notice:
 
 - `forget` and `update` on an unknown id, and `update` with nothing to change, now return an
@@ -486,6 +499,9 @@ Behaviour a client may notice:
 - `remember` and `update` reject a name that looks like a filename stem
   (`feedback_some_rule`); use a human-readable title.
 - Repeating a `relate` returns the existing edge with `existing: true` instead of adding a row.
+- `history` rows carry `mergedFrom`. A `merge` writes extra rows on the target that record
+  the absorbed memory's name (and, for the first, its body): they are not past states of the
+  target, so a client walking history should skip rows whose `mergedFrom` is set.
 - `pending_list` shows this host's items by default; pass `allHosts: true` for everything.
 - Recall scoring is `relevance × (1 + α·prior)`, so result order shifts, and tiers are
   percentile-based after the first nightly decay.

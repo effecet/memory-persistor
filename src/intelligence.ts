@@ -11,6 +11,7 @@ import { entities, memoryRelations, memoryVersions } from './schema.js';
 import { eq, sql, desc } from 'drizzle-orm';
 import { resolveEmbeddingForTextChange } from './embed.js';
 import { isVolatile, withVolatileTag } from './claim-contract.js';
+import { provenanceRankSql } from './provenance.js';
 
 // ── Confidence scoring (pure function) ──────────────────────────────────────
 
@@ -174,6 +175,12 @@ export interface VersionRecord {
   observations: string;
   tags: string[];
   importance: number;
+  /**
+   * Set on the row `merge` writes for the memory it absorbed (0018): that row
+   * was never this memory's own state — it carries the source's name, so
+   * [[links]] to the source keep resolving, and its body, as a record.
+   */
+  mergedFrom: string | null;
   changedAt: string;
 }
 
@@ -189,6 +196,7 @@ export async function getHistory(id: string): Promise<VersionRecord[]> {
       v.observations,
       v.tags,
       v.importance,
+      v.merged_from AS "mergedFrom",
       v.changed_at AS "changedAt"
     FROM public.memory_versions v
     WHERE v.memory_id = ${id}
@@ -279,6 +287,37 @@ export async function mergeMemories(
   // still present — and the contract now tells the caller a transient failure
   // is retryable, so the retry appended the source text a second time.
   const edgesTransferred = await db.transaction(async (tx) => {
+    // Lock the target, then the source, before anything reads edges.
+    //
+    // Source FOR UPDATE: a link sync of another memory that is inserting an
+    // edge to the source holds a key-share lock on it (the FK check), so this
+    // waits for that sync to commit, and the transfer below then sees its edge;
+    // without the lock the transfer's snapshot missed it and deleting the
+    // source cascaded it away. A sync that starts later waits and finds the
+    // source gone.
+    //
+    // Target FOR NO KEY UPDATE, not FOR UPDATE, and target first: a sync's FK
+    // key-share lock on the target does not conflict with it, so a sync of
+    // the source that links the target (or of the target that links the
+    // source) finishes instead of deadlocking against this merge. Two opposite
+    // merges (S→T and T→S) at once can still deadlock; Postgres aborts one
+    // with a retryable error.
+    //
+    // Both rows were read before this transaction. If a concurrent forget, or
+    // another merge of the same source, won the lock first, the row is gone:
+    // stop rather than append a deleted body into the target. (A concurrent
+    // update of either memory between that read and this lock is still lost:
+    // the target's new text is overwritten, the source's is not appended.
+    // Closing that means computing the merged body and embedding under the lock.)
+    const lockedTarget = await tx.execute(sql`SELECT 1 FROM public.entities WHERE id = ${targetId} FOR NO KEY UPDATE`);
+    const lockedSource = await tx.execute(sql`SELECT 1 FROM public.entities WHERE id = ${sourceId} FOR UPDATE`);
+    if (lockedTarget.rows.length === 0 || lockedSource.rows.length === 0) {
+      throw new CategorizedError(
+        'validation',
+        `Memory not found: ${lockedSource.rows.length === 0 ? sourceId : targetId} (deleted while the merge ran)`,
+      );
+    }
+
     // Update target
     await tx
       .update(entities)
@@ -302,17 +341,17 @@ export async function mergeMemories(
         FROM source_edges
       ),
       -- The duplicate filter below keeps the TARGET's row when both sides hold
-      -- the same (from, to, type). If the source asserted it and the target
-      -- only inferred it, keep the stronger claim — otherwise merge would
-      -- silently downgrade an assertion to a guess. A data-modifying CTE runs
+      -- the same (from, to, type). When the source's claim ranks higher
+      -- (PROVENANCE_RANK: asserted > linked > inferred), keep the stronger
+      -- claim — otherwise merge would silently downgrade an assertion,
+      -- or a body's link, to a guess. A data-modifying CTE runs
       -- whether or not it is referenced, and it touches only rows that already
       -- exist, so it is disjoint from the INSERT below.
       upgraded AS (
         UPDATE public.memory_relations existing
-        SET provenance = 'asserted'
+        SET provenance = rw.provenance
         FROM rewritten rw
-        WHERE rw.provenance = 'asserted'
-          AND existing.provenance = 'inferred'
+        WHERE ${provenanceRankSql(sql.raw('rw.provenance'))} > ${provenanceRankSql(sql.raw('existing.provenance'))}
           AND existing.from_id = rw.new_from
           AND existing.to_id = rw.new_to
           AND existing.relation_type = rw.relation_type
@@ -342,6 +381,28 @@ export async function mergeMemories(
     `);
 
     const transferred = transferResult.rowCount ?? 0;
+
+    // The source's name becomes a former name of the target, so a [[link]] to
+    // the merged-away memory keeps resolving (src/wikilinks.ts reads former
+    // names from memory_versions). Without it, the next edit of a memory that
+    // links the source would delete the edge just moved here. Also records,
+    // in the target's history, what was merged in.
+    await tx.insert(memoryVersions).values({
+      memoryId: targetId,
+      mergedFrom: sourceId,
+      name: source.name,
+      observations: source.observations ?? '',
+      tags: source.tags ?? [],
+      importance: source.importance ?? 0.5,
+    });
+    // ...and every name the source itself had before, which the cascade on the
+    // source's delete below would otherwise take with it.
+    await tx.execute(sql`
+      INSERT INTO public.memory_versions (memory_id, merged_from, name)
+      SELECT DISTINCT ${targetId}::uuid, ${sourceId}::uuid, v.name
+      FROM public.memory_versions v
+      WHERE v.memory_id = ${sourceId} AND v.name <> ${source.name}
+    `);
 
     // Delete source (cascades its remaining edges)
     await tx.delete(entities).where(eq(entities.id, sourceId));

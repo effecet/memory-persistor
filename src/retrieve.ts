@@ -40,7 +40,9 @@ import type { RelationType } from './graph.js';
 
 /**
  * What one edge contributes to graph centrality: 1.0 for an ASSERTED edge,
- * INFERRED_EDGE_WEIGHT for one the server guessed. Takes the provenance column
+ * INFERRED_EDGE_WEIGHT for any other — one the server guessed ('inferred') or
+ * one a body's [[wikilink]] owns ('linked'; same weight by decision,
+ * re-measure with score-benchmark before changing it). Takes the provenance column
  * so the numerator and denominator can share it under different aliases — they
  * MUST weight identically, or the ratio stops being bounded by 1.
  */

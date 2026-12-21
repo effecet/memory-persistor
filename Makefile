@@ -1,4 +1,4 @@
-.PHONY: help install up down rebuild migrate seed dev dev-remote test test-integration test-thermal status status-remote decay decay-remote backfill-embeddings backfill-embeddings-remote canary canary-remote cron-status cron-status-remote cron-verify pending-verify graph clean reset-guard-db ranking-guard ranking-baseline ranking-snapshot
+.PHONY: help install up down rebuild migrate seed dev dev-remote test test-integration test-thermal status status-remote decay decay-remote backfill-embeddings backfill-embeddings-remote backfill-wikilinks backfill-wikilinks-remote canary canary-remote cron-status cron-status-remote cron-verify pending-verify graph clean reset-guard-db ranking-guard ranking-baseline ranking-snapshot
 
 DOCKER_COMPOSE = docker compose
 MCP_SERVER = npx tsx src/mcp-server.ts
@@ -169,6 +169,13 @@ backfill-embeddings: ## Backfill NULL embeddings (local Docker). Add ARGS=--dry-
 backfill-embeddings-remote: ## Backfill NULL embeddings against a managed instance. Add ARGS=--dry-run for a count only
 	@test -f .env.supabase || (echo "Missing .env.supabase" && exit 1)
 	DOTENV_CONFIG_PATH=.env.supabase npx tsx scripts/backfill-embeddings.ts $(ARGS)
+
+backfill-wikilinks: ## Sync [[wikilink]] edges for every memory (local Docker). ARGS=--dry-run to preview, --allow-delete to permit deletes
+	npx tsx scripts/backfill-wikilink-edges.ts $(ARGS)
+
+backfill-wikilinks-remote: ## Same against a managed instance. Run ARGS=--dry-run first
+	@test -f .env.supabase || (echo "Missing .env.supabase" && exit 1)
+	DOTENV_CONFIG_PATH=.env.supabase npx tsx scripts/backfill-wikilink-edges.ts $(ARGS)
 
 canary: ## Check events pipeline freshness (local Docker); exits 1 if stale
 	python3 scripts/events_canary.py

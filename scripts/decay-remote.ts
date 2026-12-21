@@ -17,8 +17,7 @@
  * only a machine with the memory dirs can do — see decayAll() in
  * src/thermal.ts.
  */
-import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { isMain } from './is-main.js';
 import { decayAll } from '../src/thermal.js';
 import { closeDb } from '../src/db.js';
 
@@ -34,23 +33,7 @@ async function main(): Promise<void> {
   process.exit(0);
 }
 
-/**
- * True when this module is the process entry point (not a test import).
- * pathToFileURL does NOT resolve symlinks but the ESM loader does, so argv[1]
- * must be realpath'd first or a symlinked invocation silently no-ops with
- * exit 0. argv[1] is undefined under `node --eval` / REPL imports, and
- * realpathSync throws on virtual entries — both mean "imported".
- */
-function isMain(): boolean {
-  if (!process.argv[1]) return false;
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    return false;
-  }
-}
-
-if (isMain()) {
+if (isMain(import.meta.url)) {
   main().catch((err) => {
     console.error('Fatal:', err);
     process.exit(1);
