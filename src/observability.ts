@@ -18,7 +18,7 @@ import { CENTRALITY_DENOM_EXPR } from './retrieve.js';
 import { detectCommunities } from './graph.js';
 import { resolveCutoffs } from './thermal-cutoffs.js';
 import { allBounded } from './bounded.js';
-import { POOL_MAX } from './pool-options.js';
+import { FANOUT_MAX } from './pool-options.js';
 
 /** How many hubs `health` names. Bounded on purpose — see GraphShape. */
 
@@ -383,10 +383,6 @@ export interface HealthResult {
 }
 
 /**
- * System health metrics: orphans, stale, dedup candidates, contradictions.
- * All independent queries run in parallel via Promise.all.
- */
-/**
  * Assemble the GraphShape payload.
  *
  * Split out so the aggregation is testable without a database. Community sizes
@@ -431,9 +427,10 @@ export function buildGraphShape(
 
 /**
  * System health metrics: orphans, stale, dedup candidates, contradictions.
- * Independent queries run concurrently, at most POOL_MAX at a time (allBounded):
- * the pool holds POOL_MAX connections and times a queued caller out after
- * POOL_CONNECTION_TIMEOUT_MS (src/pool-options.ts).
+ * Independent queries run concurrently, at most FANOUT_MAX at a time
+ * (allBounded): one below the pool's POOL_MAX, so a concurrent tool call still
+ * finds a free connection instead of timing out in the pool queue
+ * (src/pool-options.ts).
  */
 export async function getHealth(): Promise<HealthResult> {
   const [
@@ -447,7 +444,7 @@ export async function getHealth(): Promise<HealthResult> {
     hubsResult,
     communities,
     cutoffsResult,
-  ] = await allBounded(POOL_MAX, [
+  ] = await allBounded(FANOUT_MAX, [
       // Orphan memories (0 edges) — capped at HEALTH_ORPHAN_LIMIT.
       //
       // COUNT(*) OVER() is load-bearing, not decoration: orphanCount used to be
@@ -697,8 +694,8 @@ export interface StatusResult {
 export async function getStatus(): Promise<StatusResult> {
   const thermalColumns = { id: entities.id, name: entities.name, temperature: entities.temperature, tier: entities.tier };
   // Independent reads, so they run concurrently rather than one round trip
-  // each, at most POOL_MAX at a time (the pool's size; see allBounded).
-  const [[{ value: total }], tierCounts, typeCounts, hottest, coldest, [{ value: staleCount }]] = await allBounded(POOL_MAX, [
+  // each, at most FANOUT_MAX at a time (one below the pool's size; see allBounded).
+  const [[{ value: total }], tierCounts, typeCounts, hottest, coldest, [{ value: staleCount }]] = await allBounded(FANOUT_MAX, [
     () => db.select({ value: count() }).from(entities),
     () => db.select({ tier: entities.tier, count: count() }).from(entities).groupBy(entities.tier),
     () => db.select({ type: entities.type, count: count() }).from(entities).groupBy(entities.type),

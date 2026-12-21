@@ -41,7 +41,7 @@
  * one `SET` on one connection, then 20 of 20 fresh independent connections saw
  * the injected value and `word_similarity` failed 42883 on them.
  *
- * ⚠️ The pool is therefore a MIXED population, and SEQUENTIAL sampling lies
+ * ⚠️ In transaction mode (:6543) the pool is therefore a MIXED population, and SEQUENTIAL sampling lies
  * about it: consecutive short-lived connections tend to reuse one backend, so
  * they report a uniform, convincingly "reproducible" result that is really one
  * backend's state. Measured the same day: 25 sequential probes reported 25/25

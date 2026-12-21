@@ -1,5 +1,5 @@
 /**
- * getHealth and getStatus must fan out through allBounded(POOL_MAX, …).
+ * getHealth and getStatus must fan out through allBounded(FANOUT_MAX, …).
  *
  * Their result tests (tests/integration/observability.test.ts) stay green if
  * either reverts to an unbounded Promise.all; the failure would only show in
@@ -7,7 +7,7 @@
  * the spy records (limit, number of thunks) and stops the function there.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { POOL_MAX } from '../src/pool-options.js';
+import { FANOUT_MAX, POOL_MAX } from '../src/pool-options.js';
 
 const calls: { limit: number; count: number }[] = [];
 const STOP = new Error('stop after allBounded');
@@ -25,19 +25,20 @@ describe('observability fan-outs are bounded', () => {
     calls.length = 0;
   });
 
-  it('getStatus runs its 6 reads through allBounded(POOL_MAX)', async () => {
+  it('getStatus runs its 6 reads through allBounded(FANOUT_MAX)', async () => {
     const { getStatus } = await import('../src/observability.js');
     await expect(getStatus()).rejects.toBe(STOP);
-    expect(calls).toEqual([{ limit: POOL_MAX, count: 6 }]);
+    expect(calls).toEqual([{ limit: FANOUT_MAX, count: 6 }]);
   });
 
-  it('getHealth runs its 10 reads through allBounded(POOL_MAX)', async () => {
+  it('getHealth runs its 10 reads through allBounded(FANOUT_MAX)', async () => {
     const { getHealth } = await import('../src/observability.js');
     await expect(getHealth()).rejects.toBe(STOP);
-    expect(calls).toEqual([{ limit: POOL_MAX, count: 10 }]);
+    expect(calls).toEqual([{ limit: FANOUT_MAX, count: 10 }]);
   });
 
-  it('POOL_MAX is the pool size these calls are bounded to', () => {
-    expect(POOL_MAX).toBe(3);
+  it('a fan-out leaves at least one pool connection free, and still runs', () => {
+    expect(FANOUT_MAX).toBe(POOL_MAX - 1);
+    expect(FANOUT_MAX).toBeGreaterThanOrEqual(1);
   });
 });

@@ -74,15 +74,20 @@ describe('classifyError', () => {
   // Supavisor.Errors.MaxConnectionsError + the `use Supavisor.Error` macro:
   // https://github.com/supabase/supavisor/blob/main/lib/supavisor/errors/max_connections_error.ex
   it.each([
-    '(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 35',
+    '(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15',
     '(EMAXCONN) max client connections reached, limit: 200',
   ])('Supavisor max-clients refusal %j (XX000) → transient', (message) => {
     expect(classifyError(pgError('XX000', message)).category).toBe('transient');
     expect(classifyError(drizzleWrapped(pgError('XX000', message))).category).toBe('transient');
   });
 
-  it('any other XX000 stays internal', () => {
-    expect(classifyError(pgError('XX000', 'cache lookup failed for relation 123')).category).toBe('internal');
+  it.each([
+    ['any other XX000', 'cache lookup failed for relation 123'],
+    ['another Supavisor code', '(ETENANTNOTFOUND) tenant not found'],
+    ['a near-miss on the EMAXCONN prefix', '(EMAXCONN) something else'],
+    ['the prefix mid-message', 'wrapped: (EMAXCONNSESSION) max clients reached in session mode'],
+  ])('%s stays internal', (_label, message) => {
+    expect(classifyError(pgError('XX000', message)).category).toBe('internal');
   });
 
   it('matches a driver message on an OUTER error whose cause says something else', () => {

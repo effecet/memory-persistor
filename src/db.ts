@@ -94,7 +94,8 @@ const pool = new Pool({
 // pg-pool emits 'error' when an IDLE client dies (pooler restart, 57P01). With
 // no listener Node throws it and the MCP server exits; the next query just opens
 // a new connection, so report it and carry on. stderr only: stdout is the
-// MCP's JSON-RPC transport. pg error messages carry no credentials.
+// MCP's JSON-RPC transport. pg error messages carry no passwords or
+// connection strings (a role or host name can appear, which is fine on stderr).
 pool.on('error', (err: Error) => {
   console.error(`[db] idle pool client error (pool keeps running): ${err.message}`);
 });

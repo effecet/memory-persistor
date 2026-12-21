@@ -41,6 +41,14 @@ export const POOL_IDLE_TIMEOUT_MS = 2000;
  */
 export const POOL_CONNECTION_TIMEOUT_MS = 5000;
 
+/**
+ * Widest fan-out one call may run through allBounded (getHealth, getStatus).
+ * One below POOL_MAX so a slow fan-out (health's dedup self-join is O(n²))
+ * always leaves a connection for a concurrent tool call, which would otherwise
+ * queue behind it and time out after POOL_CONNECTION_TIMEOUT_MS.
+ */
+export const FANOUT_MAX = POOL_MAX - 1;
+
 /** Spread into `new Pool({...})`. */
 export const POOL_OPTIONS = {
   max: POOL_MAX,

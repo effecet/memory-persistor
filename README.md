@@ -517,9 +517,18 @@ Port **5432 is Supavisor session mode**. Some networks block 6543 (transaction m
 which stops the server at startup. Session mode admits at most the project's **pool size**
 (Database settings → Connection pooling) clients across every process that connects, so the
 server's pg Pool is capped by `src/pool-options.ts` (max 3, idle 2 s, connect 5 s) and wide
-reads in `health` / `status` run at most 3 queries at a time (`src/bounded.ts`). A refusal at
-the cap (`(EMAXCONNSESSION) max clients reached…`) comes back as a transient error. To use
-transaction mode instead, change `:5432/` to `:6543/` in every copy of the DSN.
+reads in `health` / `status` run at most 2 queries at a time (`src/bounded.ts`), leaving a
+connection free for other tool calls. A refusal at the cap
+(`(EMAXCONNSESSION) max clients reached…`) comes back as a transient error.
+
+These pool limits are constants in code, not env vars, and they apply in **every** mode,
+including transaction mode and local Docker: a connection that takes longer than 5 s to open
+now fails with a transient error instead of waiting.
+
+**Upgrading from a 6543 DSN:** an existing `.env.supabase` keeps working unchanged. Switch to
+`:5432/` when your network blocks 6543, and size the budget first: every running server holds
+up to 3 connections, and all of them together must fit the project's pool size. To go back,
+change `:5432/` to `:6543/` in every copy of the DSN.
 
 `src/db.ts` auto-detects a remote host and enables SSL. It respects an explicit
 `sslmode=...` query param, so a no-SSL service container (CI) and a forced-SSL

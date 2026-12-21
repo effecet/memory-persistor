@@ -56,14 +56,14 @@ const TRANSIENT_DRIVER_MESSAGES = [
 // the call may succeed once another client disconnects. Source:
 // https://github.com/supabase/supavisor/blob/main/lib/supavisor/errors/max_connections_error.ex
 // (message/1 from the `use Supavisor.Error` macro adds the "(CODE) " prefix).
-const TRANSIENT_POOLER_MESSAGES = [
-  '(EMAXCONNSESSION) max clients reached in session mode',
-  '(EMAXCONN) max client connections reached',
-];
 // Wording checked against Supavisor's source (max_connections_error.ex and
 // error.ex), not against a live refusal from Supabase's hosted deployment. If
 // the hosted wording differs, the refusal falls back to 'internal': safe, just
 // not retry-hinted.
+const TRANSIENT_POOLER_MESSAGES = [
+  '(EMAXCONNSESSION) max clients reached in session mode',
+  '(EMAXCONN) max client connections reached',
+];
 
 /** Every message prefix that marks an error transient, matched anywhere in the cause chain. */
 const TRANSIENT_MESSAGES = [...TRANSIENT_DRIVER_MESSAGES, ...TRANSIENT_POOLER_MESSAGES];

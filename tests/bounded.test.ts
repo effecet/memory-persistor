@@ -91,8 +91,8 @@ describe('allBounded', () => {
     expect(started).toEqual([0, 1]);
   });
 
-  it('throws RangeError for a limit below 1', async () => {
-    await expect(allBounded(0, [async () => 1])).rejects.toBeInstanceOf(RangeError);
+  it.each([0, -1, 1.5, Number.NaN])('throws RangeError for limit %s', async (limit) => {
+    await expect(allBounded(limit, [async () => 1])).rejects.toBeInstanceOf(RangeError);
   });
 
   it('resolves an empty list to []', async () => {
