@@ -1,0 +1,167 @@
+{
+  "_comment": "Asserted by tests/wikilinks.test.ts against the resolver in src/wikilinks.ts. expect[i] is the resolved name of the i-th link extractLinks returns, null when it resolves to nothing. A second resolver implementation can assert the same file to stay in step.",
+  "names": [
+    "API merge 405 means merged",
+    "Laptop SSH to server",
+    "Database pooler — session mode",
+    "Straße naming",
+    "Pipes — || true and pipes",
+    "A very long memory name about how the nightly export job retries failed uploads with exponential backoff and gives up after the fifth failed attempt in a row",
+    "Fact-checking sources",
+    "Checking notes"
+  ],
+  "cases": [
+    {
+      "id": "exact",
+      "body": "see [[API merge 405 means merged]] for why",
+      "expect": [
+        "API merge 405 means merged"
+      ]
+    },
+    {
+      "id": "case-insensitive",
+      "body": "[[laptop ssh TO server]]",
+      "expect": [
+        "Laptop SSH to server"
+      ]
+    },
+    {
+      "id": "slug",
+      "body": "[[database-pooler-session-mode]]",
+      "expect": [
+        "Database pooler — session mode"
+      ]
+    },
+    {
+      "id": "type-prefix",
+      "body": "[[reference_laptop-ssh-to-server]]",
+      "expect": [
+        "Laptop SSH to server"
+      ]
+    },
+    {
+      "id": "cut-60",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-ret]]",
+      "expect": [
+        "A very long memory name about how the nightly export job retries failed uploads with exponential backoff and gives up after the fifth failed attempt in a row"
+      ]
+    },
+    {
+      "id": "cut-120",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-retries-failed-uploads-with-exponential-backoff-and-gives-up-af]]",
+      "expect": [
+        "A very long memory name about how the nightly export job retries failed uploads with exponential backoff and gives up after the fifth failed attempt in a row"
+      ]
+    },
+    {
+      "id": "cut-59",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-re]]",
+      "expect": [
+        "A very long memory name about how the nightly export job retries failed uploads with exponential backoff and gives up after the fifth failed attempt in a row"
+      ]
+    },
+    {
+      "id": "cut-119",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-retries-failed-uploads-with-exponential-backoff-and-gives-up-a]]",
+      "expect": [
+        "A very long memory name about how the nightly export job retries failed uploads with exponential backoff and gives up after the fifth failed attempt in a row"
+      ]
+    },
+    {
+      "id": "prefix-58-is-not-a-cut-length",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-r]]",
+      "expect": [
+        null
+      ]
+    },
+    {
+      "id": "alias",
+      "body": "[[Laptop SSH to server|the ssh note]]",
+      "expect": [
+        "Laptop SSH to server"
+      ]
+    },
+    {
+      "id": "pipe-in-name",
+      "body": "[[Pipes — || true and pipes]]",
+      "expect": [
+        "Pipes — || true and pipes"
+      ]
+    },
+    {
+      "id": "fenced-block",
+      "body": "before\n```bash\n[[Laptop SSH to server]]\n```\nafter",
+      "expect": []
+    },
+    {
+      "id": "inline-span",
+      "body": "`[[Laptop SSH to server]]` but [[Straße naming]]",
+      "expect": [
+        "Straße naming"
+      ]
+    },
+    {
+      "id": "bash-tests",
+      "body": "if [[ -n \"$X\" ]]; then [[ $Y ]]; fi",
+      "expect": []
+    },
+    {
+      "id": "casefold-sharp-s",
+      "body": "[[STRASSE NAMING]]",
+      "expect": [
+        "Straße naming"
+      ]
+    },
+    {
+      "id": "dangling",
+      "body": "[[No such memory anywhere]]",
+      "expect": [
+        null
+      ]
+    },
+    {
+      "id": "duplicates-kept-in-order",
+      "body": "[[Laptop SSH to server]] then [[laptop-ssh-to-server]] then [[Straße naming]]",
+      "expect": [
+        "Laptop SSH to server",
+        "Laptop SSH to server",
+        "Straße naming"
+      ]
+    },
+    {
+      "id": "prose-link-of-cut-length-is-not-a-prefix",
+      "body": "[[a very long memory name about how the nightly export job ret]]",
+      "expect": [
+        null
+      ]
+    },
+    {
+      "id": "hyphen-is-not-a-type-prefix",
+      "body": "[[fact-checking-sources]]",
+      "expect": [
+        "Fact-checking sources"
+      ]
+    },
+    {
+      "id": "over-length-61-is-not-a-cut",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-retr]]",
+      "expect": [
+        null
+      ]
+    },
+    {
+      "id": "over-length-121-is-not-a-cut",
+      "body": "[[a-very-long-memory-name-about-how-the-nightly-export-job-retries-failed-uploads-with-exponential-backoff-and-gives-up-aft]]",
+      "expect": [
+        null
+      ]
+    },
+    {
+      "id": "hyphen-prefix-is-never-stripped",
+      "body": "[[fact-checking-notes]]",
+      "expect": [
+        null
+      ]
+    }
+  ]
+}

@@ -2,9 +2,10 @@
  * Edge provenance: who made the claim an edge represents.
  *
  * 'asserted' = an explicit claim (the `relate` tool, `remember`'s `relatedTo`);
- * 'inferred' = the server's own guess (auto-relate). Centrality pays an
- * inferred edge INFERRED_EDGE_WEIGHT of an asserted one, and `merge` must never
- * downgrade an assertion.
+ * 'linked' = owned by a [[wikilink]] in the from-memory's body;
+ * 'inferred' = the server's own guess (auto-relate). Centrality pays a
+ * non-asserted edge INFERRED_EDGE_WEIGHT of an asserted one, and `merge` must
+ * never downgrade a stronger claim (asserted > linked > inferred).
  *
  * Write sites are exercised through a real MCP client (mcp-harness), so a
  * handler that forgets to set provenance fails here even though the column
@@ -169,6 +170,8 @@ describe('edge provenance', () => {
     // merge's NOT EXISTS reads its snapshot, so only ON CONFLICT stops this
     // edge from failing the merge on the unique index. A second connection
     // holds target→x uncommitted; merge's INSERT blocks on it; then it commits.
+    // (merge's lock on the target is FOR NO KEY UPDATE, which the held edge's
+    // key-share lock does not block, so merge really reaches its INSERT.)
     const src = await insertTestMemory({ name: `${PREFIX}race source`, type: 'fact' });
     const tgt = await insertTestMemory({ name: `${PREFIX}race target`, type: 'fact' });
     const x = await insertTestMemory({ name: `${PREFIX}race x`, type: 'fact' });
@@ -331,6 +334,18 @@ describe('edge provenance', () => {
     expect(after.inferred - before.inferred).toBe(2);
   });
 
+  it('health counts linked edges, and the three buckets sum to totalEdges', async () => {
+    const a = await insertTestMemory({ name: `${PREFIX}health linked a`, type: 'fact' });
+    const b = await insertTestMemory({ name: `${PREFIX}health linked b`, type: 'fact' });
+    created.push(a.id, b.id);
+    const before = (await getHealth()).edgeProvenance;
+    await insertTestRelation(a.id, b.id, 'related_to', 1.0, 'linked');
+    const h2 = await getHealth();
+    expect(h2.edgeProvenance.linked - before.linked).toBe(1);
+    const { asserted, linked, inferred } = h2.edgeProvenance;
+    expect(asserted + linked + inferred).toBe(h2.totalEdges);
+  });
+
   it('migration 0016 backfills ASSERTED from logged relate events, and only those', async () => {
     const a = await insertTestMemory({ name: `${PREFIX}backfill a`, type: 'fact' });
     const b = await insertTestMemory({ name: `${PREFIX}backfill b`, type: 'fact' });
@@ -372,6 +387,55 @@ describe('edge provenance', () => {
     const err = await testDb.execute(sql`
       INSERT INTO public.memory_relations (from_id, to_id, relation_type, provenance)
       VALUES (${a.id}, ${b.id}, 'related_to', 'merged')
+    `).then(() => null, (e: unknown) => e as { cause?: { code?: string; constraint?: string }; code?: string; constraint?: string });
+    const pgErr = err?.cause ?? err;
+    expect(pgErr?.code).toBe('23514');
+    expect(pgErr?.constraint).toBe('memory_relations_provenance_check');
+  });
+
+  // 0018: a wikilink in a body is a third kind of claim.
+  it('the CHECK accepts provenance linked', async () => {
+    const a = await insertTestMemory({ name: `${PREFIX}linked a`, type: 'fact' });
+    const b = await insertTestMemory({ name: `${PREFIX}linked b`, type: 'fact' });
+    created.push(a.id, b.id);
+    await insertTestRelation(a.id, b.id, 'related_to', 1.0, 'linked');
+    const r = await testDb.execute(sql`
+      SELECT provenance FROM public.memory_relations WHERE from_id = ${a.id} AND to_id = ${b.id}
+    `);
+    expect(r.rows).toEqual([{ provenance: 'linked' }]);
+  });
+
+  it('migration 0018 is idempotent and names linked exactly once', async () => {
+    const migration = readFileSync(resolve(repoRoot, 'drizzle/0018_relation_provenance_linked.sql'), 'utf-8');
+    await testDb.execute(sql.raw(migration));
+    await testDb.execute(sql.raw(migration));
+    const r = await testDb.execute(sql`
+      SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE conname = 'memory_relations_provenance_check'
+        AND conrelid = 'public.memory_relations'::regclass
+    `);
+    const def = (r.rows[0] as { def: string }).def;
+    expect(def.match(/'linked'/g)).toHaveLength(1);
+    expect(def).toContain("'asserted'");
+    expect(def).toContain("'inferred'");
+  });
+
+  // The branch Supabase runs: the pre-0018 two-value CHECK is replaced.
+  it('migration 0018 replaces a two-value CHECK, then accepts linked and still rejects junk', async () => {
+    await testDb.execute(sql`ALTER TABLE public.memory_relations DROP CONSTRAINT memory_relations_provenance_check`);
+    await testDb.execute(sql`
+      ALTER TABLE public.memory_relations ADD CONSTRAINT memory_relations_provenance_check
+      CHECK (provenance IN ('asserted', 'inferred'))
+    `);
+    await testDb.execute(sql.raw(readFileSync(resolve(repoRoot, 'drizzle/0018_relation_provenance_linked.sql'), 'utf-8')));
+
+    const a = await insertTestMemory({ name: `${PREFIX}0018 a`, type: 'fact' });
+    const b = await insertTestMemory({ name: `${PREFIX}0018 b`, type: 'fact' });
+    created.push(a.id, b.id);
+    await insertTestRelation(a.id, b.id, 'related_to', 1.0, 'linked');
+    const err = await testDb.execute(sql`
+      INSERT INTO public.memory_relations (from_id, to_id, relation_type, provenance)
+      VALUES (${b.id}, ${a.id}, 'related_to', 'guessed')
     `).then(() => null, (e: unknown) => e as { cause?: { code?: string; constraint?: string }; code?: string; constraint?: string });
     const pgErr = err?.cause ?? err;
     expect(pgErr?.code).toBe('23514');

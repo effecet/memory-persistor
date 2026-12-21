@@ -327,7 +327,7 @@ export interface GraphShape {
    * implementation here would drift and the report would confirm the bug
    * instead of catching it.
    *
-   * PROVENANCE-WEIGHTED since then (an inferred edge counts INFERRED_EDGE_WEIGHT),
+   * PROVENANCE-WEIGHTED since then (a non-asserted edge counts INFERRED_EDGE_WEIGHT),
    * so it is NOT comparable to `degree.max`, which stays a raw edge count. The
    * degree fields and `hubs` describe topology; this describes what recall pays.
    */
@@ -363,9 +363,10 @@ export interface HealthResult {
   /**
    * `totalEdges` split by who made the claim. Inferred-edge sprawl is
    * the failure this makes visible: auto-relate minting edges that centrality
-   * then counts. Two scalars; bounded.
+   * then counts. `linked` (0018) are edges a body's [[wikilinks]] own. The
+   * three always sum to `totalEdges`. Three scalars; bounded.
    */
-  edgeProvenance: { asserted: number; inferred: number };
+  edgeProvenance: { asserted: number; linked: number; inferred: number };
   graph: GraphShape;
   /**
    * Which cutoffs tiering is actually running on. `source: 'seed'` means
@@ -537,12 +538,14 @@ export async function getHealth(): Promise<HealthResult> {
           (SELECT COUNT(*)::int FROM public.entities) AS total_memories,
           r.total_edges,
           r.asserted_edges,
+          r.linked_edges,
           r.inferred_edges
         FROM (
-          -- One scan for all three edge counts.
+          -- One scan for every edge count.
           SELECT
             COUNT(*)::int                                          AS total_edges,
             COUNT(*) FILTER (WHERE provenance = 'asserted')::int   AS asserted_edges,
+            COUNT(*) FILTER (WHERE provenance = 'linked')::int     AS linked_edges,
             COUNT(*) FILTER (WHERE provenance = 'inferred')::int   AS inferred_edges
           FROM public.memory_relations
         ) r
@@ -663,6 +666,7 @@ export async function getHealth(): Promise<HealthResult> {
     totalEdges: parseInt(t.total_edges) || 0,
     edgeProvenance: {
       asserted: parseInt(t.asserted_edges) || 0,
+      linked: parseInt(t.linked_edges) || 0,
       inferred: parseInt(t.inferred_edges) || 0,
     },
     graph: buildGraphShape(degreeResult.rows[0] as any, hubsResult.rows as any[], communities),

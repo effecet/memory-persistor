@@ -70,7 +70,7 @@ export interface CorpusRelation {
    * Mirrors EdgeProvenance (src/config.ts), written out because this file must
    * stay import-free (tests/ranking-guard-readonly.test.ts).
    */
-  provenance?: 'asserted' | 'inferred';
+  provenance?: 'asserted' | 'linked' | 'inferred';
 }
 
 export interface GoldenCorpus {

@@ -186,3 +186,35 @@ export function findPair<T extends { aId: string; bId: string }>(
       (p.aId === id1 && p.bId === id2) || (p.aId === id2 && p.bId === id1),
   );
 }
+
+export type OutgoingRelation = { to_id: string; relation_type: string; provenance: EdgeProvenance };
+
+/** Every edge FROM `fromId` (any type), ordered by target then type. */
+export async function getOutgoingRelations(fromId: string): Promise<OutgoingRelation[]> {
+  const r = await testDb.execute(sql`
+    SELECT to_id::text, relation_type, provenance FROM public.memory_relations
+    WHERE from_id = ${fromId} ORDER BY to_id, relation_type
+  `);
+  return r.rows as OutgoingRelation[];
+}
+
+/**
+ * Memories named `${prefix}${name}`, deleted (with their edges) by `cleanup()`.
+ * `track` adds an id created some other way, e.g. through an MCP tool.
+ */
+export function trackedMemories(prefix: string) {
+  const ids: string[] = [];
+  return {
+    async mem(name: string, observations = 'body') {
+      const m = await insertTestMemory({ name: `${prefix}${name}`, observations });
+      ids.push(m.id);
+      return m;
+    },
+    track(id: string): void {
+      ids.push(id);
+    },
+    async cleanup(): Promise<void> {
+      await cleanupMemories(ids.splice(0));
+    },
+  };
+}

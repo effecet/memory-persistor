@@ -276,10 +276,29 @@ export const AUTO_RELATE_LIMIT = 3;
 
 // ── Edge provenance ──────────────────────────────────────────────────
 //
-// Mirrors the CHECK in drizzle/0016_relation_provenance.sql. 'asserted' = an
-// explicit claim (the `relate` tool, `remember`'s `relatedTo`); 'inferred' = the
-// server's own guess (auto-relate). `merge` preserves whichever it moves.
-export type EdgeProvenance = 'asserted' | 'inferred';
+// Mirrors the CHECK in drizzle/0016 + 0018. 'asserted' = an explicit claim (the
+// `relate` tool, `remember`'s `relatedTo`); 'linked' = a [[wikilink]] in the
+// from-memory's body, owned by that body (src/wikilinks.ts deletes it when the
+// link goes); 'inferred' = the server's own guess (auto-relate). `merge`
+// preserves whichever it moves, and only ever upgrades along PROVENANCE_RANK.
+export type EdgeProvenance = 'asserted' | 'linked' | 'inferred';
+
+/** Strength of a claim: a stronger one replaces a weaker one, never the reverse. */
+export const PROVENANCE_RANK: Readonly<Record<EdgeProvenance, number>> = {
+  inferred: 0,
+  linked: 1,
+  asserted: 2,
+};
+
+/** Unresolved [[targets]] listed in one `unresolved-wikilink` flag before "and N more". */
+export const LINK_FLAG_TARGET_CAP = 10;
+
+/**
+ * Distinct [[link]] texts one body may resolve. Past it the rest are ignored
+ * and flagged: resolving a slug-cut link scans every name, so an unbounded
+ * count is unbounded work on the write path.
+ */
+export const LINK_SYNC_MAX_LINKS = 500;
 
 /**
  * What an INFERRED edge counts for in graph centrality, relative to an asserted
@@ -291,7 +310,8 @@ export type EdgeProvenance = 'asserted' | 'inferred';
  * asserted edges, so `scripts/score-benchmark.ts` cannot yet distinguish any
  * value from another. Re-measure once asserted edges accumulate. Must stay in
  * (0, 1]: 0 would erase auto-relate from centrality entirely, which is a
- * different decision than down-weighting it.
+ * different decision than down-weighting it. Despite the name it applies to
+ * every non-asserted edge, 'linked' ones included (edgeWeightExpr's ELSE).
  */
 export const INFERRED_EDGE_WEIGHT = 0.5;
 
