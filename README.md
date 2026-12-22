@@ -65,7 +65,7 @@ The server exposes 18 tools, 6 resources and 1 prompt via the Model Context Prot
 | `graph` | Mermaid flowchart of the memory network |
 | `traverse` | Multi-hop BFS graph traversal (depth 1–5, filterable by relation type) |
 | `history` | Version chain for a memory (snapshots before each update) |
-| `merge` | Combine duplicates — append observations, union tags (the `volatile` tag is recomputed over the merged body), transfer edges. Provenance only moves up (asserted > linked > inferred); the source's name becomes a former name of the target, so `[[links]]` to it keep resolving. The merged body's links are re-synced and any link problems come back in `flags` |
+| `merge` | Combine duplicates — append observations, union tags (the `volatile` tag is recomputed over the merged body), transfer edges. Provenance only moves up (asserted > linked > inferred); the source's name becomes a former name of the target, so `[[links]]` to it keep resolving. The merged body's links are re-synced and any link problems come back in `flags`. If either memory's name, body, tags or importance changes while the merge runs, nothing is merged (only the pre-merge version snapshots stay) and the call fails as `transient`: retry it |
 | `conflicts` | List all `contradicts` edge pairs |
 | `analytics` | Recall hit rate, top accessed, temperature distribution, events/day, graph density |
 | `health` | Orphan count, stale count, **cosine near-duplicate pairs** (similarity scores + proposed canonical), contradictions, type coverage, asserted/linked/inferred edge split. Lists are row-capped and the response is byte-capped in the units the server emits |
@@ -76,7 +76,7 @@ The server exposes 18 tools, 6 resources and 1 prompt via the Model Context Prot
 
 **Toolsets.** Set `MEMORY_PERSISTOR_TOOLSETS` (comma-separated: `core`, `maintenance`, `queue`, or `all`) to register only some tools — `core` gives the 9 read/write tools. Unset means all 18. An unknown name warns on stderr; a value naming only unknown sets falls back to every tool. A prompt is offered only when its tools are. Resources are always exposed, so `status`, `graph`, the queue and entity bodies stay readable whatever is set. Toolsets narrow what a model chooses among — they are not access control.
 
-**Error contract.** A failed tool call returns `isError: true` with a JSON body `{error, errorCategory, isRetryable}`. `errorCategory` is one of `validation`, `business`, `permission`, `transient` or `internal`, and `isRetryable` is true only for `transient`. A call that succeeded but had a non-fatal step fail (an embedding, an auto-relate) still succeeds and reports the step in `warnings`. An unknown or deleted memory id is a `validation` error; an unknown or already-closed queue item is `business`. `permission` is reserved and not currently returned.
+**Error contract.** A failed tool call returns `isError: true` with a JSON body `{error, errorCategory, isRetryable}`. `errorCategory` is one of `validation`, `business`, `permission`, `transient` or `internal`, and `isRetryable` is true only for `transient`. A `merge` that loses a race with a concurrent edit (a write, another merge, or a thermal decay run, which rewrites `importance`) is `transient`: nothing was merged, so retry it. A call that succeeded but had a non-fatal step fail (an embedding, an auto-relate) still succeeds and reports the step in `warnings`. An unknown or deleted memory id is a `validation` error; an unknown or already-closed queue item is `business`. `permission` is reserved and not currently returned.
 
 ### MCP Resources
 
@@ -353,6 +353,15 @@ make ranking-guard     # ranking-regression guard (skips without a golden corpus
 make graph             # Mermaid graph of memory network
 make seed              # import existing markdown memories (optional file-sync)
 make clean             # remove volumes and generated files
+
+# Rollouts: drive the server over stdio through a host's own ~/.claude.json
+# launcher, as Claude Code starts it. Writes zz-smoke-* probes to the DB the
+# entry points at, then deletes them. Exit 0 only if every check passed
+# and at least one ran.
+# Prints the commit it ran at, so an unpulled host is visible.
+# It follows whatever DB that launcher entry points at, so it has no -remote variant.
+make smoke             # this host
+make smoke-host HOST=user@host    # another host over SSH (REMOTE_DIR=path if not ~/memory-persistor)
 ```
 
 Each command has a `-remote` variant (`dev-remote`, `status-remote`, `decay-remote`,
@@ -445,6 +454,7 @@ scripts/
   backfill-embeddings.ts     # One-time embedding backfill for NULL rows
   backfill-wikilink-edges.ts # Sync 'linked' edges for every body (dry-run + delete guard)
   is-main.ts                 # Shared "run as a script" check for scripts/*.ts
+  smoke-mcp-stdio.ts         # Rollout smoke test through a host's own MCP launcher (make smoke)
   decay-remote.ts            # Manual decay pass (SQL half + the markdown half)
   precache-embed-model.ts    # CI helper: warm the bge-small model cache
   spike/                     # Cross-machine embedding parity check

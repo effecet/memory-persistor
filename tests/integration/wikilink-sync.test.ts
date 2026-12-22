@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { syncLinkEdges, loadNameIndex, type LinkSyncOptions } from '../../src/wikilinks.js';
 import { LINK_FLAG_TARGET_CAP, LINK_SYNC_MAX_LINKS } from '../../src/config.js';
+import { mergeMemories } from '../../src/intelligence.js';
 import { testDb, insertTestRelation, getOutgoingRelations as edges, trackedMemories } from './helpers.js';
 
 const P = 'zz-wl-sync ';
@@ -226,6 +227,19 @@ describe('syncLinkEdges', () => {
     const r = await syncLinkEdges(a.id, { index });
     expect(r).toMatchObject({ created: 0, deleted: 0, unresolved: 0 });
     expect(await edges(a.id)).toEqual([{ to_id: n.id, provenance: 'linked', relation_type: 'related_to' }]);
+  });
+
+  it('a stale prebuilt index never deletes the edge a merge moved off its old hit', async () => {
+    const s = await mem('Sierra merged away');
+    const tg = await mem('Tango absorbs');
+    const x = await mem('Xray links Sierra', `[[${P}Sierra merged away]]`);
+    await syncLinkEdges(x.id);
+    const index = await loadNameIndex();
+    await mergeMemories(s.id, tg.id);
+    expect(await edges(x.id)).toEqual([{ to_id: tg.id, provenance: 'linked', relation_type: 'related_to' }]);
+    const r = await syncLinkEdges(x.id, { index });
+    expect(r).toMatchObject({ created: 0, deleted: 0, unresolved: 0 });
+    expect(await edges(x.id)).toEqual([{ to_id: tg.id, provenance: 'linked', relation_type: 'related_to' }]);
   });
 
   it('past the link cap, existing linked edges are kept', async () => {

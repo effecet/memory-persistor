@@ -13,6 +13,12 @@
  * between them can add deletes the preview did not show; those are still
  * correct (the body owns its links), so this is accepted.
  *
+ * Cost: each sync checks the prebuilt index against current names, so a memory
+ * with an unresolved or ambiguous link, or one whose hit was merged or deleted
+ * since the index was built, reloads the whole name index at most twice in each
+ * pass (once for a miss, once more to re-resolve when a kept id is gone).
+ * Cheap at the current corpus size; revisit if it grows by an order of magnitude.
+ *
  * Usage:
  *   make backfill-wikilinks ARGS=--dry-run          # local Docker
  *   make backfill-wikilinks-remote ARGS=--dry-run   # Supabase

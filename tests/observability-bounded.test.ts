@@ -7,7 +7,7 @@
  * the spy records (limit, number of thunks) and stops the function there.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { FANOUT_MAX, POOL_MAX } from '../src/pool-options.js';
+import { FANOUT_MAX, POOL_MAX, fanoutMax } from '../src/pool-options.js';
 
 const calls: { limit: number; count: number }[] = [];
 const STOP = new Error('stop after allBounded');
@@ -38,7 +38,9 @@ describe('observability fan-outs are bounded', () => {
   });
 
   it('a fan-out leaves at least one pool connection free, and still runs', () => {
-    expect(FANOUT_MAX).toBe(POOL_MAX - 1);
-    expect(FANOUT_MAX).toBeGreaterThanOrEqual(1);
+    expect(FANOUT_MAX).toBe(fanoutMax(POOL_MAX));
+    // One below the pool, floored at 1: a pool of one still fans out
+    // (allBounded rejects a limit below 1).
+    expect([fanoutMax(1), fanoutMax(2), fanoutMax(3), fanoutMax(35)]).toEqual([1, 1, 2, 34]);
   });
 });

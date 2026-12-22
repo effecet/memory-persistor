@@ -8,6 +8,7 @@ import { connectHarness, parseOk, type Harness } from './mcp-harness.js';
 import { getHistory, mergeMemories } from '../../src/intelligence.js';
 import { syncLinkEdges } from '../../src/wikilinks.js';
 import { sql } from 'drizzle-orm';
+import type { CategorizedError } from '../../src/errors.js';
 import { testDb, insertTestRelation, getOutgoingRelations, trackedMemories } from './helpers.js';
 
 const P = 'zz-wl-merge ';
@@ -252,5 +253,120 @@ describe('merge vs a concurrent delete of its source', () => {
     expect(await outcome).toContain('Memory not found');
     const [row] = (await testDb.execute(sql`SELECT observations FROM public.entities WHERE id = ${tgt.id}`)).rows as { observations: string }[];
     expect(row.observations).toBe('target body');
+  });
+});
+
+/**
+ * Hold a row lock on `id` from another transaction until merge is waiting for
+ * it, run `then` inside that transaction, and return merge's outcome: 'merged'
+ * or the error message, plus the error's category. `lockQuery` matches the
+ * merge statement that waits.
+ */
+async function raceMerge(
+  lockedId: string,
+  sourceId: string,
+  targetId: string,
+  lockQuery: string,
+  then: (tx: Parameters<Parameters<typeof testDb.transaction>[0]>[0]) => Promise<unknown>,
+): Promise<{ waited: boolean; outcome: string; category?: string }> {
+  let held!: () => void;
+  const ready = new Promise<void>((r) => { held = r; });
+  let go!: () => void;
+  const gate = new Promise<void>((r) => { go = r; });
+  const holder = testDb.transaction(async (tx) => {
+    await tx.execute(sql`SELECT 1 FROM public.entities WHERE id = ${lockedId} FOR NO KEY UPDATE`);
+    held();
+    await gate;
+    await then(tx);
+  });
+  await ready;
+  const outcome = mergeMemories(sourceId, targetId).then(
+    () => ({ message: 'merged', category: undefined }),
+    (e: Error) => ({ message: e.message, category: (e as CategorizedError).category }),
+  );
+  let waited = false;
+  try {
+    for (let i = 0; i < 250 && !waited; i++) {
+      const w = await testDb.execute(sql`
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE ${lockQuery}
+      `);
+      waited = w.rows.length > 0;
+      if (!waited) await new Promise((r) => setTimeout(r, 20));
+    }
+  } finally {
+    go();
+  }
+  await holder;
+  const o = await outcome;
+  return { waited, outcome: o.message, category: o.category };
+}
+
+describe('merge vs a concurrent delete of its target', () => {
+  it('a target deleted while the merge waits for it fails the merge and keeps the source', async () => {
+    const src = await mem('Source of a vanished target', 'source body');
+    const tgt = await mem('Target deleted under merge', 'target body');
+    const r = await raceMerge(tgt.id, src.id, tgt.id, '%FOR NO KEY UPDATE%', (tx) =>
+      tx.execute(sql`DELETE FROM public.entities WHERE id = ${tgt.id}`));
+    expect(r.waited).toBe(true);
+    expect(r.outcome).toContain('Memory not found');
+    expect(r.outcome).toContain(tgt.id);
+    expect(r.category).toBe('validation');
+    const rows = (await testDb.execute(sql`SELECT observations FROM public.entities WHERE id = ${src.id}`)).rows as { observations: string }[];
+    expect(rows).toEqual([{ observations: 'source body' }]);
+  });
+});
+
+describe('merge vs a concurrent edit of its target', () => {
+  it('a target body changed while the merge waits fails the merge as retryable, keeping both', async () => {
+    const src = await mem('Source beside an edit', 'source body');
+    const tgt = await mem('Target edited under merge', 'old target body');
+    const r = await raceMerge(tgt.id, src.id, tgt.id, '%FOR NO KEY UPDATE%', (tx) =>
+      tx.execute(sql`UPDATE public.entities SET observations = 'edited concurrently' WHERE id = ${tgt.id}`));
+    expect(r.waited).toBe(true);
+    expect(r.outcome).toContain('changed while the merge ran');
+    expect(r.outcome).toContain(tgt.id);
+    expect(r.category).toBe('transient');
+    // Nothing was merged, but the pre-merge snapshot stays (it is written
+    // before the transaction): one row, and no mergedFrom row.
+    expect((await getHistory(tgt.id)).map((v) => v.mergedFrom)).toEqual([null]);
+    expect((await getHistory(src.id)).map((v) => v.mergedFrom)).toEqual([null]);
+    const rows = (await testDb.execute(sql`
+      SELECT id, observations FROM public.entities WHERE id IN (${src.id}, ${tgt.id}) ORDER BY observations
+    `)).rows as { id: string; observations: string }[];
+    expect(rows).toEqual([
+      { id: tgt.id, observations: 'edited concurrently' },
+      { id: src.id, observations: 'source body' },
+    ]);
+  });
+});
+
+describe('merge vs other concurrent edits', () => {
+  it('a source body changed while the merge waits fails as transient, naming the source', async () => {
+    const src = await mem('Source edited under merge', 'old source body');
+    const tgt = await mem('Target beside a source edit', 'target body');
+    const r = await raceMerge(src.id, src.id, tgt.id, '%FOR UPDATE%', (tx) =>
+      tx.execute(sql`UPDATE public.entities SET observations = 'new source body' WHERE id = ${src.id}`));
+    expect(r.waited).toBe(true);
+    expect(r.outcome).toContain(`changed while the merge ran: ${src.id}`);
+    expect(r.category).toBe('transient');
+    const rows = (await testDb.execute(sql`SELECT observations FROM public.entities WHERE id = ${tgt.id}`)).rows as { observations: string }[];
+    expect(rows).toEqual([{ observations: 'target body' }]);
+  });
+
+  it.each([
+    ['tags', sql`tags = ARRAY['zz-retagged']`, sql`tags::text`, '{zz-retagged}'],
+    ['importance', sql`importance = 0.9`, sql`importance::text`, '0.9'],
+    ['name', sql`name = name || ' renamed'`, sql`right(name, 8)`, ' renamed'],
+  ] as const)('a %s-only edit of the target while the merge waits fails as transient and keeps it', async (_field, set, read, want) => {
+    const src = await mem('Source beside a field edit', 'source body');
+    const tgt = await mem('Target field-edited under merge', 'target body');
+    const r = await raceMerge(tgt.id, src.id, tgt.id, '%FOR NO KEY UPDATE%', (tx) =>
+      tx.execute(sql`UPDATE public.entities SET ${set} WHERE id = ${tgt.id}`));
+    expect(r.waited).toBe(true);
+    expect(r.category).toBe('transient');
+    const rows = (await testDb.execute(sql`SELECT ${read} AS v, observations FROM public.entities WHERE id = ${tgt.id}`)).rows as { v: string; observations: string }[];
+    expect(rows).toEqual([{ v: want, observations: 'target body' }]);
   });
 });

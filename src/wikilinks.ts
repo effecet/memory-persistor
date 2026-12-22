@@ -256,7 +256,7 @@ async function resolveLinks(
   // syncs would starve each other until the connect timeout.
   const idx = index ?? (await loadNameIndex(exec));
   // A prebuilt index predates any memory created or renamed since: re-check a
-  // miss against the current names (once per sync), so a stale index cannot
+  // miss against the current names (one extra index load per sync), so a stale index cannot
   // delete an edge the body's own save just made correctly.
   let fresh: NameIndex | null = index ? null : idx;
   for (const text of links) {
@@ -277,6 +277,21 @@ async function resolveLinks(
       out.keep.add(r.id);
       if (r.via === 'former') out.renamed.set(text, r.currentName);
     }
+  }
+  // A stale HIT is the other half: a memory merged or deleted since the index
+  // was built still resolves to its old id, so `keep` would miss the edge the
+  // merge transferred to the target and the DELETE would remove it. If any id
+  // the body keeps is gone, resolve the whole body again against current names.
+  // (The count and the DELETE are separate statements: a merge committing
+  // between them can still cost that one edge until the next save or
+  // backfill, which re-resolves the former name. Accepted: a narrow window.)
+  if (index && out.keep.size > 0) {
+    const ids = [...out.keep];
+    const live = await exec.execute(sql`
+      SELECT count(*)::int AS n FROM public.entities
+      WHERE id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})
+    `);
+    if ((live.rows[0] as { n: number }).n < ids.length) return resolveLinks(entityId, body, undefined, exec);
   }
   return out;
 }
