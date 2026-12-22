@@ -205,8 +205,9 @@ lives in the same database purely so a session-start hook needs one connection
   `(from_id, to_id, relation_type)`, enforced by a unique index.
 - **memory_versions** — a snapshot of `name` / `observations` / `tags` / `importance`
   taken before each `update`; cascade-deletes with the entity. `merge` also writes
-  rows with `merged_from` set that record the absorbed memory's name, so links to
-  that name keep resolving: those are not past states of the target.
+  rows with `merged_from` set that record the absorbed memory's name (the first
+  also carries its body), so links to that name keep resolving: those are not
+  past states of the target.
 - **events** — every mutating tool call logs here (fire-and-forget, non-blocking).
   `memory_id` is a **nullable soft reference** with no FK constraint, so event logging
   never blocks on or is torn down by entity lifecycle.

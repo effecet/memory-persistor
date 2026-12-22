@@ -293,8 +293,9 @@ export async function mergeMemories(
     // edge to the source holds a key-share lock on it (the FK check), so this
     // waits for that sync to commit, and the transfer below then sees its edge;
     // without the lock the transfer's snapshot missed it and deleting the
-    // source cascaded it away. A sync that starts later waits and finds the
-    // source gone.
+    // source cascaded it away. A sync that starts later either finds the
+    // source gone, or (if its INSERT began while this lock was held) fails its
+    // FK check with 23503: a `link_sync` warning, and the next save re-syncs.
     //
     // Target FOR NO KEY UPDATE, not FOR UPDATE, and target first: a sync's FK
     // key-share lock on the target does not conflict with it, so a sync of
@@ -305,16 +306,37 @@ export async function mergeMemories(
     //
     // Both rows were read before this transaction. If a concurrent forget, or
     // another merge of the same source, won the lock first, the row is gone:
-    // stop rather than append a deleted body into the target. (A concurrent
-    // update of either memory between that read and this lock is still lost:
-    // the target's new text is overwritten, the source's is not appended.
-    // Closing that means computing the merged body and embedding under the lock.)
-    const lockedTarget = await tx.execute(sql`SELECT 1 FROM public.entities WHERE id = ${targetId} FOR NO KEY UPDATE`);
-    const lockedSource = await tx.execute(sql`SELECT 1 FROM public.entities WHERE id = ${sourceId} FOR UPDATE`);
+    // stop rather than append a deleted body into the target. Likewise if
+    // either memory's name, body, tags or importance changed since that read
+    // (a concurrent update, or another merge into the same target): the merged
+    // fields were computed from the old values and would overwrite the new
+    // ones, so fail as transient and let the caller retry from fresh reads.
+    // The transaction rolls back; only the version snapshots taken before it
+    // remain (they must precede the merge's own version rows in changed_at,
+    // which is now() inside a transaction, so they cannot move in here).
+    const lockedTarget = await tx.execute(sql`SELECT name, observations, tags, importance FROM public.entities WHERE id = ${targetId} FOR NO KEY UPDATE`);
+    const lockedSource = await tx.execute(sql`SELECT name, observations, tags, importance FROM public.entities WHERE id = ${sourceId} FOR UPDATE`);
     if (lockedTarget.rows.length === 0 || lockedSource.rows.length === 0) {
       throw new CategorizedError(
         'validation',
         `Memory not found: ${lockedSource.rows.length === 0 ? sourceId : targetId} (deleted while the merge ran)`,
+      );
+    }
+    // The locked rows come from a raw execute and `target`/`source` from the
+    // drizzle select; both go through the same pg type parsers, so equal
+    // values compare equal. If drizzle ever maps tags or importance itself,
+    // read them raw on both sides, or every merge turns transient.
+    const unchanged = (r: { rows: unknown[] }, read: typeof target): boolean => {
+      const now = r.rows[0] as { name: string; observations: string | null; tags: string[] | null; importance: number | null };
+      return now.name === read.name
+        && (now.observations ?? null) === (read.observations ?? null)
+        && JSON.stringify(now.tags ?? []) === JSON.stringify(read.tags ?? [])
+        && (now.importance ?? null) === (read.importance ?? null);
+    };
+    if (!unchanged(lockedTarget, target) || !unchanged(lockedSource, source)) {
+      throw new CategorizedError(
+        'transient',
+        `Memory changed while the merge ran: ${unchanged(lockedTarget, target) ? sourceId : targetId}. Retry the merge.`,
       );
     }
 

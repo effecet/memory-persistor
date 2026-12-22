@@ -47,8 +47,13 @@ export const POOL_CONNECTION_TIMEOUT_MS = 5000;
  * leaves a connection free for a concurrent tool call while it is the only
  * fan-out running; otherwise that call would queue behind it and time out after
  * POOL_CONNECTION_TIMEOUT_MS. Two concurrent fan-outs can still fill the pool.
+ * Floored at 1: a pool of 1 has no connection to spare, and allBounded rejects
+ * a limit below 1, which would fail every health and status call.
  */
-export const FANOUT_MAX = POOL_MAX - 1;
+export function fanoutMax(poolMax: number): number {
+  return Math.max(1, poolMax - 1);
+}
+export const FANOUT_MAX = fanoutMax(POOL_MAX);
 
 /** Spread into `new Pool({...})`. */
 export const POOL_OPTIONS = {

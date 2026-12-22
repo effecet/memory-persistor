@@ -1,4 +1,4 @@
-.PHONY: help install up down rebuild migrate seed dev dev-remote test test-integration test-thermal status status-remote decay decay-remote backfill-embeddings backfill-embeddings-remote backfill-wikilinks backfill-wikilinks-remote canary canary-remote cron-status cron-status-remote cron-verify pending-verify graph clean reset-guard-db ranking-guard ranking-baseline ranking-snapshot
+.PHONY: help install up down rebuild migrate seed dev dev-remote test test-integration test-thermal status status-remote decay decay-remote backfill-embeddings backfill-embeddings-remote backfill-wikilinks backfill-wikilinks-remote canary canary-remote cron-status cron-status-remote cron-verify pending-verify graph clean reset-guard-db ranking-guard ranking-baseline ranking-snapshot smoke smoke-host
 
 DOCKER_COMPOSE = docker compose
 MCP_SERVER = npx tsx src/mcp-server.ts
@@ -7,6 +7,11 @@ PG_DEV_DB = memory_persistor
 PG_TEST_DB = memory_persistor_test
 PG_GUARD_DB = memory_persistor_guard
 PG_ISOLATED_DB = memory_persistor_isolated_test
+# make smoke-host: the checkout path on that host (expanded there). Exported,
+# like HOST from the command line: smoke-host reads both from the environment
+# so neither value is ever pasted into recipe text.
+REMOTE_DIR ?= ~/memory-persistor
+export REMOTE_DIR
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -176,6 +181,17 @@ backfill-wikilinks: ## Sync [[wikilink]] edges for every memory (local Docker). 
 backfill-wikilinks-remote: ## Same against a managed instance. Run ARGS=--dry-run first
 	@test -f .env.supabase || (echo "Missing .env.supabase" && exit 1)
 	DOTENV_CONFIG_PATH=.env.supabase npx tsx scripts/backfill-wikilink-edges.ts $(ARGS)
+
+smoke: ## Rollout smoke test through the ~/.claude.json launcher of this host; writes then deletes zz-smoke probes in the DB it points at
+	@git log -1 --format="smoke test at %h %s"
+	npx tsx scripts/smoke-mcp-stdio.ts $(ARGS)
+
+smoke-host: ## Same on another host over SSH: make smoke-host HOST=user@host [REMOTE_DIR=path]
+	@# case tests the WHOLE value: grep would pass a multi-line value whose
+	@# first line looks fine, and the remote shell would run the rest.
+	@case "$$HOST" in ""|-*|*[!A-Za-z0-9._@-]*) echo "HOST=user@host is required (letters, digits, . _ @ -; no leading -)" >&2; exit 1;; esac
+	@case "$$REMOTE_DIR" in ""|-*|*[!A-Za-z0-9._/~-]*) echo "REMOTE_DIR may hold only letters, digits and . _ / ~ - (no leading -)" >&2; exit 1;; esac
+	ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$$HOST" "cd $$REMOTE_DIR && make -s smoke"
 
 canary: ## Check events pipeline freshness (local Docker); exits 1 if stale
 	python3 scripts/events_canary.py
